@@ -1,5 +1,6 @@
 //! `docs-drift`: every `module::symbol` that README.md, CLAUDE.md or an ADR
-//! names must exist. Also: no two ADRs share a number, and the crate counts
+//! names must exist, and no `scripts/*.sh`/`.py` path in the roadmap or an ADR
+//! may name a missing file. Also: no two ADRs share a number, and the crate counts
 //! that the docs quote, measured.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +29,20 @@ pub fn uses(text: &str, module: &str) -> Result<Vec<(usize, String)>> {
                 continue;
             }
             out.push((n + 1, c[1].to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// The `scripts/<file>.sh` and `scripts/<file>.py` paths in `text`: (line
+/// number, path). Only docs that describe the repository itself are scanned:
+/// README.md and CLAUDE.md use `scripts/ci.sh` as a user's own script.
+pub fn script_paths(text: &str) -> Result<Vec<(usize, String)>> {
+    let pattern = re::compile(r"scripts/[A-Za-z0-9_./-]*\.(?:sh|py)\b")?;
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        for m in pattern.find_iter(line) {
+            out.push((n + 1, m.as_str().to_string()));
         }
     }
     Ok(out)
@@ -150,6 +165,19 @@ pub fn run(root: &Path) -> Result<()> {
         }
     }
 
+    let mut dead_paths = BTreeSet::new();
+    let mut repo_docs = vec![root.join("docs/roadmap.md")];
+    repo_docs.extend(adrs.iter().cloned());
+    for doc in &repo_docs {
+        let text = fs::read_string(doc)?;
+        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
+        for (line, path) in script_paths(&text)? {
+            if !root.join(&path).exists() {
+                dead_paths.insert(format!("DEAD PATH {shown}:{line} {path}"));
+            }
+        }
+    }
+
     let names: Vec<String> = adrs
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -162,6 +190,10 @@ pub fn run(root: &Path) -> Result<()> {
     );
     println!("symbol drift: {}", drift.len());
     for line in &drift {
+        println!("{line}");
+    }
+    println!("dead script paths: {}", dead_paths.len());
+    for line in &dead_paths {
         println!("{line}");
     }
     let tree = |features: &[&str]| -> Result<usize> {
@@ -180,9 +212,10 @@ pub fn run(root: &Path) -> Result<()> {
         tree(&["--no-default-features", "--features", "http"])?,
     );
     ensure!(
-        drift.is_empty() && shared.is_empty(),
-        "docs drift: {} symbols, {} duplicate ADR numbers",
+        drift.is_empty() && shared.is_empty() && dead_paths.is_empty(),
+        "docs drift: {} symbols, {} dead script paths, {} duplicate ADR numbers",
         drift.len(),
+        dead_paths.len(),
         shared.len()
     );
     Ok(())
@@ -191,6 +224,20 @@ pub fn run(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_paths_find_sh_and_py_files() {
+        let text = "Run `scripts/ci.sh`.\nNo `scripts/` dir, nor src/scripts/x.sh.\n`python3 scripts/dx/a.py check`";
+        let found = script_paths(text).unwrap();
+        assert_eq!(
+            found,
+            vec![
+                (1, "scripts/ci.sh".to_string()),
+                (2, "scripts/x.sh".to_string()),
+                (3, "scripts/dx/a.py".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn uses_skip_paths_and_longer_words() {
