@@ -1,0 +1,1 @@
+- `cargo xtask docs-drift` also fails on a `scripts/*.sh` or `scripts/*.py` path in `docs/roadmap.md` or an ADR that names a file that does not exist. The roadmap and ADR 0004 named five scripts that #85 removed; they name the `cargo xtask` tasks now.

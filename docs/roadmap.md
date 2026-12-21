@@ -45,14 +45,14 @@ fix and the API that replaces it, share one. An issue is done when it has:
 Done:
 
 - The 0.3.2 CHANGELOG heading has its date, 2026-11-03.
-- `scripts/tag_release.sh` tags each release (`v0.1.0` to `v0.3.2`, then
+- `cargo xtask tag-release` tags each release (`v0.1.0` to `v0.3.2`, then
   each new one) on the commit that crates.io records.
 - [madmax983/smop#24](https://github.com/madmax983/smop/pull/24) (zip 8.6) and [madmax983/smop#13](https://github.com/madmax983/smop/pull/13) (comfy-table 7) are closed. trunk
   uses zip 9 and comfy-table 8.
 - [madmax983/smop#21](https://github.com/madmax983/smop/pull/21) is closed. Its three examples are ported to the 0.4
   API. CI builds each example with only its `required-features`
-  (`scripts/examples.sh`).
-- CI runs `scripts/docs_drift.sh` (the `Docs drift` job). It finds 0
+  (`cargo xtask examples`).
+- CI runs `cargo xtask docs-drift` (the `Docs drift` job). It finds 0
   drifted symbols on trunk.
 
 ## 0.4.0: scripts that don't fail silently
@@ -352,11 +352,11 @@ The tracking issue owns the release steps. The steps are in
 `changelog.d/README.md`.
 - Done: both crates are at 0.4.0, and `smop-macros` is pinned with
   `=0.4.0`.
-- Done: the CHANGELOG 0.4.0 entry, from `python3 scripts/changelog.py
+- Done: the CHANGELOG 0.4.0 entry, from `cargo xtask changelog
   release 0.4.0`. Each breaking change has a migration snippet. The intro
   lists the breaks that the compiler does not show.
 - Done: the README installs `smop = "0.4"`, and its examples and CLAUDE.md's
-  compile against 0.4 (`scripts/dx/snippets.sh`, the `DX` CI job).
+  compile against 0.4 (`cargo xtask snippets`, the `DX` CI job).
 - Done: `cargo publish --workspace --dry-run` packages and builds
   `smop-macros`, then `smop`.
 - To do: `cargo publish --workspace`, then `cargo xtask tag-release

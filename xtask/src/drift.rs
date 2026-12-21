@@ -48,6 +48,23 @@ pub fn script_paths(text: &str) -> Result<Vec<(usize, String)>> {
     Ok(out)
 }
 
+/// `DEAD PATH` lines for the roadmap and the ADRs.
+fn dead_script_paths(root: &Path, adrs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let mut dead = BTreeSet::new();
+    let mut docs = vec![root.join("docs/roadmap.md")];
+    docs.extend(adrs.iter().cloned());
+    for doc in &docs {
+        let text = fs::read_string(doc)?;
+        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
+        for (line, path) in script_paths(&text)? {
+            if !root.join(&path).exists() {
+                dead.insert(format!("DEAD PATH {shown}:{line} {path}"));
+            }
+        }
+    }
+    Ok(dead)
+}
+
 /// Whether `src` defines a public item `name`, or re-exports one.
 pub fn defines(src: &str, name: &str) -> Result<bool> {
     let name = re::escape(name);
@@ -165,18 +182,7 @@ pub fn run(root: &Path) -> Result<()> {
         }
     }
 
-    let mut dead_paths = BTreeSet::new();
-    let mut repo_docs = vec![root.join("docs/roadmap.md")];
-    repo_docs.extend(adrs.iter().cloned());
-    for doc in &repo_docs {
-        let text = fs::read_string(doc)?;
-        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
-        for (line, path) in script_paths(&text)? {
-            if !root.join(&path).exists() {
-                dead_paths.insert(format!("DEAD PATH {shown}:{line} {path}"));
-            }
-        }
-    }
+    let dead_paths = dead_script_paths(root, &adrs)?;
 
     let names: Vec<String> = adrs
         .iter()
