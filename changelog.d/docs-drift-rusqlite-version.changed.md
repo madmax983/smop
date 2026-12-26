@@ -1,0 +1,1 @@
+- `cargo xtask docs-drift` also fails on a `rusqlite 0.NN` in README.md, CLAUDE.md or an ADR that differs from the `rusqlite` line in Cargo.toml. CLAUDE.md, ADR 0023 and the `sqlite` changelog fragment said 0.42 after #108 moved smop to 0.44.

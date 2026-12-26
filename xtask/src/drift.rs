@@ -112,6 +112,44 @@ pub fn count_crates(tree: &str) -> usize {
         .len()
 }
 
+/// The `rusqlite 0.NN` mentions in `text`: (line number, "0.NN"). The re-exported
+/// crate's version is part of smop's API, so a doc that names an old one is wrong.
+pub fn rusqlite_versions(text: &str) -> Result<Vec<(usize, String)>> {
+    let pattern = re::compile(r"rusqlite`?(?: is)? (0\.\d+)")?;
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        for c in pattern.captures_iter(line) {
+            out.push((n + 1, c[1].to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// The minor line (`0.44`) of the `rusqlite` requirement in a Cargo.toml text.
+pub fn rusqlite_line(cargo_toml: &str) -> Option<String> {
+    let line = cargo_toml.lines().find(|l| l.starts_with("rusqlite = "))?;
+    let v = line.split('"').nth(1)?;
+    Some(v.split('.').take(2).collect::<Vec<_>>().join("."))
+}
+
+/// Each doc mention of a rusqlite line other than the one in Cargo.toml.
+fn stale_rusqlite(root: &Path, docs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let cargo_toml = fs::read_string(root.join("Cargo.toml"))?;
+    let current = rusqlite_line(&cargo_toml).context("no rusqlite requirement in Cargo.toml")?;
+    let mut stale = BTreeSet::new();
+    for doc in docs {
+        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
+        for (line, v) in rusqlite_versions(&fs::read_string(doc)?)? {
+            if v != current {
+                stale.insert(format!(
+                    "DRIFT {shown}:{line} rusqlite {v}, Cargo.toml has {current}"
+                ));
+            }
+        }
+    }
+    Ok(stale)
+}
+
 /// The source texts that a module's `module::name` uses are checked against.
 struct Sources {
     module: String,
@@ -184,6 +222,8 @@ pub fn run(root: &Path) -> Result<()> {
 
     let dead_paths = dead_script_paths(root, &adrs)?;
 
+    drift.extend(stale_rusqlite(root, &docs)?);
+
     let names: Vec<String> = adrs
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -194,7 +234,7 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
+    println!("symbol and rusqlite version drift: {}", drift.len());
     for line in &drift {
         println!("{line}");
     }
@@ -230,6 +270,17 @@ pub fn run(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rusqlite_versions_are_found_and_compared() {
+        let text = "uses `rusqlite` 0.42 here\nno version\n`smop::rusqlite` is 0.42";
+        assert_eq!(
+            rusqlite_versions(text).unwrap(),
+            vec![(1, "0.42".to_string()), (3, "0.42".to_string())]
+        );
+        let toml = "[dependencies]\nrusqlite = { version = \"0.44\", features = [\"bundled\"] }\n";
+        assert_eq!(rusqlite_line(toml).as_deref(), Some("0.44"));
+    }
 
     #[test]
     fn script_paths_find_sh_and_py_files() {
