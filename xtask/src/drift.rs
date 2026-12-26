@@ -132,6 +132,24 @@ pub fn rusqlite_line(cargo_toml: &str) -> Option<String> {
     Some(v.split('.').take(2).collect::<Vec<_>>().join("."))
 }
 
+/// Each doc mention of a rusqlite line other than the one in Cargo.toml.
+fn stale_rusqlite(root: &Path, docs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let cargo_toml = fs::read_string(root.join("Cargo.toml"))?;
+    let current = rusqlite_line(&cargo_toml).context("no rusqlite requirement in Cargo.toml")?;
+    let mut stale = BTreeSet::new();
+    for doc in docs {
+        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
+        for (line, v) in rusqlite_versions(&fs::read_string(doc)?)? {
+            if v != current {
+                stale.insert(format!(
+                    "DRIFT {shown}:{line} rusqlite {v}, Cargo.toml has {current}"
+                ));
+            }
+        }
+    }
+    Ok(stale)
+}
+
 /// The source texts that a module's `module::name` uses are checked against.
 struct Sources {
     module: String,
@@ -204,20 +222,7 @@ pub fn run(root: &Path) -> Result<()> {
 
     let dead_paths = dead_script_paths(root, &adrs)?;
 
-    // smop's own rusqlite line, named in README, CLAUDE.md and the SQLite ADR.
-    let mut stale_versions = BTreeSet::new();
-    let cargo_toml = fs::read_string(root.join("Cargo.toml"))?;
-    let current = rusqlite_line(&cargo_toml).context("no rusqlite requirement in Cargo.toml")?;
-    for doc in &docs {
-        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
-        for (line, v) in rusqlite_versions(&fs::read_string(doc)?)? {
-            if v != current {
-                stale_versions.insert(format!(
-                    "DRIFT {shown}:{line} rusqlite {v}, Cargo.toml has {current}"
-                ));
-            }
-        }
-    }
+    drift.extend(stale_rusqlite(root, &docs)?);
 
     let names: Vec<String> = adrs
         .iter()
@@ -229,12 +234,8 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
+    println!("symbol and rusqlite version drift: {}", drift.len());
     for line in &drift {
-        println!("{line}");
-    }
-    println!("stale rusqlite versions: {}", stale_versions.len());
-    for line in &stale_versions {
         println!("{line}");
     }
     println!("dead script paths: {}", dead_paths.len());
@@ -257,7 +258,7 @@ pub fn run(root: &Path) -> Result<()> {
         tree(&["--no-default-features", "--features", "http"])?,
     );
     ensure!(
-        drift.is_empty() && shared.is_empty() && dead_paths.is_empty() && stale_versions.is_empty(),
+        drift.is_empty() && shared.is_empty() && dead_paths.is_empty(),
         "docs drift: {} symbols, {} dead script paths, {} duplicate ADR numbers",
         drift.len(),
         dead_paths.len(),
