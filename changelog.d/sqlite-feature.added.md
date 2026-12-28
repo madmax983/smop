@@ -4,6 +4,6 @@
   scalar. SQL errors quote the statement. smop does not add the parameter
   values. SQLite is bundled, so it needs no system library. A clean release
   build takes about 50 s more (ADR 0023).
-- `smop::rusqlite` re-exports rusqlite 0.42. Cargo accepts one rusqlite 0.x
+- `smop::rusqlite` re-exports rusqlite 0.44. Cargo accepts one rusqlite 0.x
   line in a build. With `sqlite` or `full`, a crate with its own rusqlite on
   another line must use `smop::rusqlite`.
