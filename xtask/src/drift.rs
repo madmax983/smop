@@ -120,6 +120,64 @@ struct Sources {
     glob: Vec<String>,
 }
 
+/// The `rusqlite 0.N` claims in `text` whose `0.N` is not `line` (the 0.x
+/// line of Cargo.toml) and not in `allow`: (line number, the claim).
+pub fn stale_rusqlite(text: &str, line: &str, allow: &[&str]) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for (i, l) in text.lines().enumerate() {
+        let mut rest = l;
+        while let Some(at) = rest.find("rusqlite 0.") {
+            let tail = &rest[at + "rusqlite ".len()..];
+            let end = tail
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(tail.len());
+            let version = tail[..end].trim_end_matches('.');
+            let numbered = version
+                .strip_prefix("0.")
+                .is_some_and(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()));
+            if numbered && version != line && !allow.contains(&version) {
+                found.push((i + 1, format!("rusqlite {version}")));
+            }
+            rest = &tail[end..];
+        }
+    }
+    found
+}
+
+/// The `rusqlite 0.N` claims in the docs, `src/lib.rs` and the sqlite changelog
+/// fragment that differ from Cargo.toml's line. Allowed: 0.40 (Harvest's pin,
+/// ADR 0023) and 0.41 (roadmap, MSRV note).
+fn stale_versions(root: &Path, docs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let manifest = fs::read_string(root.join("Cargo.toml"))?;
+    let line = manifest
+        .lines()
+        .find_map(|l| {
+            let rest = l.strip_prefix("rusqlite = { version = \"")?;
+            Some(rest[..rest.find('"')?].to_string())
+        })
+        .context("Cargo.toml has no rusqlite requirement")?;
+    let mut stale = BTreeSet::new();
+    let extra = [
+        root.join("src/lib.rs"),
+        root.join("changelog.d/sqlite-feature.added.md"),
+    ];
+    for doc in docs.iter().chain(extra.iter()) {
+        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
+        for (n, claim) in stale_rusqlite(&fs::read_string(doc)?, &line, &["0.40", "0.41"]) {
+            stale.insert(format!("STALE {shown}:{n} {claim} (Cargo.toml: {line})"));
+        }
+    }
+    Ok(stale)
+}
+
+/// Prints `title: count`, then each line.
+fn report(title: &str, lines: &BTreeSet<String>) {
+    println!("{title}: {}", lines.len());
+    for line in lines {
+        println!("{line}");
+    }
+}
+
 /// Runs the scan in `root`. Prints the report; an error on drift.
 pub fn run(root: &Path) -> Result<()> {
     let mut docs = vec![root.join("README.md"), root.join("CLAUDE.md")];
@@ -184,6 +242,8 @@ pub fn run(root: &Path) -> Result<()> {
 
     let dead_paths = dead_script_paths(root, &adrs)?;
 
+    let stale = stale_versions(root, &docs)?;
+
     let names: Vec<String> = adrs
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -194,14 +254,9 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
-    for line in &drift {
-        println!("{line}");
-    }
-    println!("dead script paths: {}", dead_paths.len());
-    for line in &dead_paths {
-        println!("{line}");
-    }
+    report("symbol drift", &drift);
+    report("stale rusqlite versions", &stale);
+    report("dead script paths", &dead_paths);
     let tree = |features: &[&str]| -> Result<usize> {
         let out = sh::cargo()
             .args(["tree", "-p", "smop", "-e", "normal", "--prefix", "none"])
@@ -218,9 +273,10 @@ pub fn run(root: &Path) -> Result<()> {
         tree(&["--no-default-features", "--features", "http"])?,
     );
     ensure!(
-        drift.is_empty() && shared.is_empty() && dead_paths.is_empty(),
-        "docs drift: {} symbols, {} dead script paths, {} duplicate ADR numbers",
+        drift.is_empty() && shared.is_empty() && dead_paths.is_empty() && stale.is_empty(),
+        "docs drift: {} symbols, {} stale rusqlite versions, {} dead script paths, {} duplicate ADR numbers",
         drift.len(),
+        stale.len(),
         dead_paths.len(),
         shared.len()
     );
@@ -230,6 +286,20 @@ pub fn run(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_rusqlite_names_other_lines_only() {
+        let text = "a rusqlite 0.44 b\nrusqlite 0.42 needs 1.89\nrusqlite 0.40, rusqlite 0.43.";
+        assert_eq!(
+            stale_rusqlite(text, "0.44", &["0.40"]),
+            vec![
+                (2, "rusqlite 0.42".to_string()),
+                (3, "rusqlite 0.43".to_string())
+            ]
+        );
+        assert_eq!(stale_rusqlite("no version", "0.44", &[]), []);
+        assert_eq!(stale_rusqlite("one rusqlite 0.x line", "0.44", &[]), []);
+    }
 
     #[test]
     fn script_paths_find_sh_and_py_files() {
