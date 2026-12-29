@@ -120,6 +120,71 @@ struct Sources {
     glob: Vec<String>,
 }
 
+/// The `major.minor` that `Cargo.toml` requires of `name`: `rusqlite = { version = "0.44", ..` is `0.44`.
+pub fn required_line(manifest: &str, name: &str) -> Option<String> {
+    let line = manifest
+        .lines()
+        .find(|l| l.starts_with(&format!("{name} = ")))?;
+    let rest = line.split("version = \"").nth(1)?;
+    let v = rest.split('"').next()?;
+    Some(v.split('.').take(2).collect::<Vec<_>>().join("."))
+}
+
+/// Every `<name> 0.N` in `text` whose `0.N` is not `line`: (line number, text).
+/// A hit is `rusqlite 0.42` in prose; `smop::rusqlite` and `rusqlite::` are not.
+pub fn stale_versions(text: &str, name: &str, line: &str) -> Vec<(usize, String)> {
+    let key = format!("{name} ");
+    let mut out = Vec::new();
+    for (i, l) in text.lines().enumerate() {
+        let l = &l.replace(&format!("{name}` "), &key);
+        let mut from = 0;
+        while let Some(at) = l[from..].find(&key) {
+            let start = from + at;
+            from = start + key.len();
+            let before = l[..start].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == ':' || c == '_') {
+                continue;
+            }
+            let ver: String = l[from..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let ver = ver.trim_end_matches('.');
+            if ver.starts_with("0.") && ver != line {
+                out.push((i + 1, format!("{name} {ver}")));
+            }
+        }
+    }
+    out
+}
+
+/// `STALE` lines: a `rusqlite 0.N` in the docs, `src/lib.rs` or `changelog.d/`
+/// that is not the line `Cargo.toml` requires.
+fn stale_reexports(root: &Path, docs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let manifest = fs::read_string(root.join("Cargo.toml"))?;
+    let mut stale = BTreeSet::new();
+    let Some(line) = required_line(&manifest, "rusqlite") else {
+        return Ok(stale);
+    };
+    let mut files = docs.to_vec();
+    files.push(root.join("src/lib.rs"));
+    files.extend(fs::walk(root.join("changelog.d"))?);
+    for f in &files {
+        let shown = f.strip_prefix(root).unwrap_or(f).display().to_string();
+        for (n, what) in stale_versions(&fs::read_string(f)?, "rusqlite", &line) {
+            stale.insert(format!("STALE {shown}:{n} {what} (Cargo.toml: {line})"));
+        }
+    }
+    Ok(stale)
+}
+
+fn report(title: &str, lines: &BTreeSet<String>) {
+    println!("{title}: {}", lines.len());
+    for line in lines {
+        println!("{line}");
+    }
+}
+
 /// Runs the scan in `root`. Prints the report; an error on drift.
 pub fn run(root: &Path) -> Result<()> {
     let mut docs = vec![root.join("README.md"), root.join("CLAUDE.md")];
@@ -184,6 +249,8 @@ pub fn run(root: &Path) -> Result<()> {
 
     let dead_paths = dead_script_paths(root, &adrs)?;
 
+    let stale = stale_reexports(root, &docs)?;
+
     let names: Vec<String> = adrs
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -194,14 +261,9 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
-    for line in &drift {
-        println!("{line}");
-    }
-    println!("dead script paths: {}", dead_paths.len());
-    for line in &dead_paths {
-        println!("{line}");
-    }
+    report("symbol drift", &drift);
+    report("stale re-export versions", &stale);
+    report("dead script paths", &dead_paths);
     let tree = |features: &[&str]| -> Result<usize> {
         let out = sh::cargo()
             .args(["tree", "-p", "smop", "-e", "normal", "--prefix", "none"])
@@ -218,9 +280,10 @@ pub fn run(root: &Path) -> Result<()> {
         tree(&["--no-default-features", "--features", "http"])?,
     );
     ensure!(
-        drift.is_empty() && shared.is_empty() && dead_paths.is_empty(),
-        "docs drift: {} symbols, {} dead script paths, {} duplicate ADR numbers",
+        drift.is_empty() && shared.is_empty() && dead_paths.is_empty() && stale.is_empty(),
+        "docs drift: {} symbols, {} stale re-export versions, {} dead script paths, {} duplicate ADR numbers",
         drift.len(),
+        stale.len(),
         dead_paths.len(),
         shared.len()
     );
@@ -243,6 +306,26 @@ mod tests {
                 (3, "scripts/dx/a.py".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn stale_versions_find_prose_not_paths() {
+        let t = "re-exports rusqlite 0.42.\nsmop::rusqlite is 0.44; a rusqlite 0.44 user; `rusqlite 0.41,`";
+        let hits = stale_versions(t, "rusqlite", "0.44");
+        assert_eq!(
+            hits,
+            vec![
+                (1, "rusqlite 0.42".to_string()),
+                (2, "rusqlite 0.41".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn required_line_reads_major_minor() {
+        let m = "[dependencies]\nrusqlite = { version = \"0.44.1\", features = [\"bundled\"] }\n";
+        assert_eq!(required_line(m, "rusqlite").as_deref(), Some("0.44"));
+        assert_eq!(required_line(m, "zip"), None);
     }
 
     #[test]
