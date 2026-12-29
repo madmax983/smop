@@ -158,6 +158,33 @@ pub fn stale_versions(text: &str, name: &str, line: &str) -> Vec<(usize, String)
     out
 }
 
+/// `STALE` lines: a `rusqlite 0.N` in the docs, `src/lib.rs` or `changelog.d/`
+/// that is not the line `Cargo.toml` requires.
+fn stale_reexports(root: &Path, docs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let manifest = fs::read_string(root.join("Cargo.toml"))?;
+    let mut stale = BTreeSet::new();
+    let Some(line) = required_line(&manifest, "rusqlite") else {
+        return Ok(stale);
+    };
+    let mut files = docs.to_vec();
+    files.push(root.join("src/lib.rs"));
+    files.extend(fs::walk(root.join("changelog.d"))?);
+    for f in &files {
+        let shown = f.strip_prefix(root).unwrap_or(f).display().to_string();
+        for (n, what) in stale_versions(&fs::read_string(f)?, "rusqlite", &line) {
+            stale.insert(format!("STALE {shown}:{n} {what} (Cargo.toml: {line})"));
+        }
+    }
+    Ok(stale)
+}
+
+fn report(title: &str, lines: &BTreeSet<String>) {
+    println!("{title}: {}", lines.len());
+    for line in lines {
+        println!("{line}");
+    }
+}
+
 /// Runs the scan in `root`. Prints the report; an error on drift.
 pub fn run(root: &Path) -> Result<()> {
     let mut docs = vec![root.join("README.md"), root.join("CLAUDE.md")];
@@ -222,22 +249,7 @@ pub fn run(root: &Path) -> Result<()> {
 
     let dead_paths = dead_script_paths(root, &adrs)?;
 
-    // The re-exported crate's line, as the docs state it, against Cargo.toml.
-    let manifest = fs::read_string(root.join("Cargo.toml"))?;
-    let mut stale = BTreeSet::new();
-    if let Some(line) = required_line(&manifest, "rusqlite") {
-        let mut files = docs.clone();
-        files.push(root.join("src/lib.rs"));
-        for f in fs::walk(root.join("changelog.d"))? {
-            files.push(f);
-        }
-        for f in &files {
-            let shown = f.strip_prefix(root).unwrap_or(f).display().to_string();
-            for (n, what) in stale_versions(&fs::read_string(f)?, "rusqlite", &line) {
-                stale.insert(format!("STALE {shown}:{n} {what} (Cargo.toml: {line})"));
-            }
-        }
-    }
+    let stale = stale_reexports(root, &docs)?;
 
     let names: Vec<String> = adrs
         .iter()
@@ -249,18 +261,9 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
-    for line in &drift {
-        println!("{line}");
-    }
-    println!("stale re-export versions: {}", stale.len());
-    for line in &stale {
-        println!("{line}");
-    }
-    println!("dead script paths: {}", dead_paths.len());
-    for line in &dead_paths {
-        println!("{line}");
-    }
+    report("symbol drift", &drift);
+    report("stale re-export versions", &stale);
+    report("dead script paths", &dead_paths);
     let tree = |features: &[&str]| -> Result<usize> {
         let out = sh::cargo()
             .args(["tree", "-p", "smop", "-e", "normal", "--prefix", "none"])

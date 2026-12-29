@@ -157,7 +157,7 @@ pub use serde;
 #[cfg(any(feature = "json", feature = "http", feature = "print"))]
 pub use serde_json;
 
-/// The `rusqlite` crate (0.42), with SQLite bundled.
+/// The `rusqlite` 0.44 crate, with SQLite bundled.
 ///
 /// Version policy: `libsqlite3-sys` declares `links = "sqlite3"`, so a build
 /// can have only one rusqlite 0.x line. Use `smop::rusqlite` and do not add

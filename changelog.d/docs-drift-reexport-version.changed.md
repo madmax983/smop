@@ -1,0 +1,1 @@
+- `cargo xtask docs-drift` also fails on a `rusqlite 0.N` in the docs, ADRs, `src/lib.rs` or `changelog.d/` that is not the line `Cargo.toml` requires. CLAUDE.md, ADR 0023 and the `smop::rusqlite` doc said 0.42 after #108 moved the dependency to 0.44.
