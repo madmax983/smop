@@ -73,6 +73,33 @@ pub fn rusqlite_line(cargo_toml: &str) -> Result<Option<String>> {
     .map(|c| c[1].to_string()))
 }
 
+/// Prints `title: count`, then each line.
+fn print_set(title: &str, lines: &BTreeSet<String>) {
+    println!("{title}: {}", lines.len());
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// `STALE` lines: docs and `src/lib.rs` naming another rusqlite line than Cargo.toml.
+fn stale_rusqlite_lines(root: &Path, docs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let mut stale = BTreeSet::new();
+    let Some(current) = rusqlite_line(&fs::read_string(root.join("Cargo.toml"))?)? else {
+        return Ok(stale);
+    };
+    let mut all = docs.to_vec();
+    all.push(root.join("src/lib.rs"));
+    for doc in &all {
+        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
+        for (line, v) in stale_rusqlite(&fs::read_string(doc)?, &current)? {
+            stale.insert(format!(
+                "STALE {shown}:{line} rusqlite {v} (Cargo.toml: {current})"
+            ));
+        }
+    }
+    Ok(stale)
+}
+
 /// `DEAD PATH` lines for the roadmap and the ADRs.
 fn dead_script_paths(root: &Path, adrs: &[PathBuf]) -> Result<BTreeSet<String>> {
     let mut dead = BTreeSet::new();
@@ -209,19 +236,7 @@ pub fn run(root: &Path) -> Result<()> {
 
     let dead_paths = dead_script_paths(root, &adrs)?;
 
-    let mut stale = BTreeSet::new();
-    if let Some(current) = rusqlite_line(&fs::read_string(root.join("Cargo.toml"))?)? {
-        let mut with_lib = docs.clone();
-        with_lib.push(root.join("src/lib.rs"));
-        for doc in &with_lib {
-            let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
-            for (line, v) in stale_rusqlite(&fs::read_string(doc)?, &current)? {
-                stale.insert(format!(
-                    "STALE {shown}:{line} rusqlite {v} (Cargo.toml: {current})"
-                ));
-            }
-        }
-    }
+    let stale = stale_rusqlite_lines(root, &docs)?;
 
     let names: Vec<String> = adrs
         .iter()
@@ -233,18 +248,9 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
-    for line in &drift {
-        println!("{line}");
-    }
-    println!("dead script paths: {}", dead_paths.len());
-    for line in &dead_paths {
-        println!("{line}");
-    }
-    println!("stale rusqlite versions: {}", stale.len());
-    for line in &stale {
-        println!("{line}");
-    }
+    print_set("symbol drift", &drift);
+    print_set("dead script paths", &dead_paths);
+    print_set("stale rusqlite versions", &stale);
     let tree = |features: &[&str]| -> Result<usize> {
         let out = sh::cargo()
             .args(["tree", "-p", "smop", "-e", "normal", "--prefix", "none"])
