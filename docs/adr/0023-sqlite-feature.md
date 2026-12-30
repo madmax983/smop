@@ -12,7 +12,7 @@ writer. Both use `rusqlite` directly.
 
 `libsqlite3-sys` declares `links = "sqlite3"`. Cargo accepts only one
 crate with that key in a build, so a build has one rusqlite 0.x line. A
-smop on rusqlite 0.42 and a crate on rusqlite 0.40 do not resolve together.
+smop on rusqlite 0.44 and a crate on an older rusqlite 0.x do not resolve together.
 
 ## Decision
 
@@ -20,7 +20,7 @@ smop on rusqlite 0.42 and a crate on rusqlite 0.40 do not resolve together.
 - `full` is every feature, so it includes `sqlite`. `default` is every
   feature but `sqlite`. Thus the default build has no C compile and no
   `links = "sqlite3"` key. Before this change, `default` was `full`.
-- smop uses `rusqlite` 0.42 with the `bundled` option and the default
+- smop uses `rusqlite` 0.44 with the `bundled` option and the default
   features. smop does not need a system SQLite.
 - smop re-exports `rusqlite` as `smop::rusqlite`. rusqlite types are in the
   API (`Connection`, `Params`), so `rusqlite` is on `ALLOWED` in
@@ -102,7 +102,7 @@ smop on rusqlite 0.42 and a crate on rusqlite 0.40 do not resolve together.
   `smop::rusqlite`.
 - A new feature goes in both `default` and `full`, unless it has a cost
   like that of `sqlite`.
-- rusqlite 0.42 needs Rust 1.89, smop's MSRV.
+- rusqlite 0.44 needs Rust 1.89, smop's MSRV.
 - Open only database files that you trust. SQLite runs the views and
   triggers of the file.
 - In a read-only directory, a WAL database does not open for reads.

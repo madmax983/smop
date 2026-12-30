@@ -1,0 +1,1 @@
+- `cargo xtask docs-drift` also fails when README.md, CLAUDE.md, an ADR or `src/lib.rs` names a rusqlite 0.x line that differs from `Cargo.toml`. The docs still said 0.42 after the bump to 0.44.
