@@ -48,6 +48,58 @@ pub fn script_paths(text: &str) -> Result<Vec<(usize, String)>> {
     Ok(out)
 }
 
+/// The `rusqlite 0.N` version mentions in `text` that differ from `current`
+/// (`"0.44"`): (line number, version). Docs name the re-exported line; a bump
+/// of the dependency must move them.
+pub fn stale_rusqlite(text: &str, current: &str) -> Result<Vec<(usize, String)>> {
+    let pattern = re::compile(r"rusqlite[` ]+\(?(0\.\d+)")?;
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        for c in pattern.captures_iter(line) {
+            if &c[1] != current {
+                out.push((n + 1, c[1].to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The `0.N` of `rusqlite = { version = "0.N"` in `cargo_toml`.
+pub fn rusqlite_line(cargo_toml: &str) -> Result<Option<String>> {
+    Ok(re::captures(
+        r#"(?m)^rusqlite\s*=\s*\{[^}]*version\s*=\s*"(0\.\d+)"#,
+        cargo_toml,
+    )?
+    .map(|c| c[1].to_string()))
+}
+
+/// Prints `title: count`, then each line.
+fn print_set(title: &str, lines: &BTreeSet<String>) {
+    println!("{title}: {}", lines.len());
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// `STALE` lines: docs and `src/lib.rs` naming another rusqlite line than Cargo.toml.
+fn stale_rusqlite_lines(root: &Path, docs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let mut stale = BTreeSet::new();
+    let Some(current) = rusqlite_line(&fs::read_string(root.join("Cargo.toml"))?)? else {
+        return Ok(stale);
+    };
+    let mut all = docs.to_vec();
+    all.push(root.join("src/lib.rs"));
+    for doc in &all {
+        let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
+        for (line, v) in stale_rusqlite(&fs::read_string(doc)?, &current)? {
+            stale.insert(format!(
+                "STALE {shown}:{line} rusqlite {v} (Cargo.toml: {current})"
+            ));
+        }
+    }
+    Ok(stale)
+}
+
 /// `DEAD PATH` lines for the roadmap and the ADRs.
 fn dead_script_paths(root: &Path, adrs: &[PathBuf]) -> Result<BTreeSet<String>> {
     let mut dead = BTreeSet::new();
@@ -184,6 +236,8 @@ pub fn run(root: &Path) -> Result<()> {
 
     let dead_paths = dead_script_paths(root, &adrs)?;
 
+    let stale = stale_rusqlite_lines(root, &docs)?;
+
     let names: Vec<String> = adrs
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -194,14 +248,9 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
-    for line in &drift {
-        println!("{line}");
-    }
-    println!("dead script paths: {}", dead_paths.len());
-    for line in &dead_paths {
-        println!("{line}");
-    }
+    print_set("symbol drift", &drift);
+    print_set("dead script paths", &dead_paths);
+    print_set("stale rusqlite versions", &stale);
     let tree = |features: &[&str]| -> Result<usize> {
         let out = sh::cargo()
             .args(["tree", "-p", "smop", "-e", "normal", "--prefix", "none"])
@@ -218,9 +267,10 @@ pub fn run(root: &Path) -> Result<()> {
         tree(&["--no-default-features", "--features", "http"])?,
     );
     ensure!(
-        drift.is_empty() && shared.is_empty() && dead_paths.is_empty(),
-        "docs drift: {} symbols, {} dead script paths, {} duplicate ADR numbers",
+        drift.is_empty() && shared.is_empty() && dead_paths.is_empty() && stale.is_empty(),
+        "docs drift: {} symbols, {} stale rusqlite versions, {} dead script paths, {} duplicate ADR numbers",
         drift.len(),
+        stale.len(),
         dead_paths.len(),
         shared.len()
     );
@@ -308,6 +358,23 @@ mod tests {
             duplicate_numbers(["0001-a.md", "0002-b.md"]),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn stale_rusqlite_flags_other_lines() -> Result<()> {
+        let text = "a `rusqlite` 0.42 b\nrusqlite 0.44 ok\n(rusqlite 0.40)\n";
+        assert_eq!(
+            stale_rusqlite(text, "0.44")?,
+            vec![(1, "0.42".to_string()), (3, "0.40".to_string())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rusqlite_line_reads_the_dependency() -> Result<()> {
+        let toml = "[dependencies]\nrusqlite = { version = \"0.44\", features = [\"bundled\"] }\n";
+        assert_eq!(rusqlite_line(toml)?.as_deref(), Some("0.44"));
+        Ok(())
     }
 
     #[test]
