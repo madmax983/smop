@@ -173,6 +173,14 @@ struct Sources {
     glob: Vec<String>,
 }
 
+/// Prints `title: count`, then one line for each entry.
+fn print_set(title: &str, set: &BTreeSet<String>) {
+    println!("{title}: {}", set.len());
+    for line in set {
+        println!("{line}");
+    }
+}
+
 /// Runs the scan in `root`. Prints the report; an error on drift.
 pub fn run(root: &Path) -> Result<()> {
     let mut docs = vec![root.join("README.md"), root.join("CLAUDE.md")];
@@ -248,18 +256,9 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
-    for line in &drift {
-        println!("{line}");
-    }
-    println!("dead script paths: {}", dead_paths.len());
-    for line in &dead_paths {
-        println!("{line}");
-    }
-    println!("stale versions: {}", stale.len());
-    for line in &stale {
-        println!("{line}");
-    }
+    print_set("symbol drift", &drift);
+    print_set("dead script paths", &dead_paths);
+    print_set("stale versions", &stale);
     let tree = |features: &[&str]| -> Result<usize> {
         let out = sh::cargo()
             .args(["tree", "-p", "smop", "-e", "normal", "--prefix", "none"])
