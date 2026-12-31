@@ -65,6 +65,59 @@ fn dead_script_paths(root: &Path, adrs: &[PathBuf]) -> Result<BTreeSet<String>> 
     Ok(dead)
 }
 
+/// The `0.N` line of `krate` in a `Cargo.toml` text: the requirement of the
+/// `krate = { version = "0.44", .. }` entry.
+pub fn required_line(manifest: &str, krate: &str) -> Result<Option<String>> {
+    let pattern = re::compile(&format!(
+        r#"(?m)^{}\s*=\s*\{{[^}}\n]*version\s*=\s*"(?:=|\^)?(0\.\d+)"#,
+        re::escape(krate)
+    ))?;
+    Ok(pattern.captures(manifest).map(|c| c[1].to_string()))
+}
+
+/// The `<krate> 0.N` mentions in `text` whose line is not `line`: (line
+/// number, mention).
+pub fn stale_versions(text: &str, krate: &str, line: &str) -> Result<Vec<(usize, String)>> {
+    let pattern = re::compile(&format!(r"`?{}`?(?: is)? (0\.\d+)\b", re::escape(krate)))?;
+    let mut out = Vec::new();
+    for (n, text_line) in text.lines().enumerate() {
+        for c in pattern.captures_iter(text_line) {
+            if &c[1] != line {
+                out.push((n + 1, c[0].to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `STALE VERSION` lines: docs that name a re-exported crate's 0.x line that
+/// Cargo.toml no longer requires.
+fn stale_version_lines(root: &Path, docs: &[PathBuf]) -> Result<BTreeSet<String>> {
+    let manifest = fs::read_string(root.join("Cargo.toml"))?;
+    let mut stale = BTreeSet::new();
+    let mut files: Vec<PathBuf> = docs.to_vec();
+    files.extend(
+        fs::walk(root.join("changelog.d"))?
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "md")),
+    );
+    for krate in ["rusqlite"] {
+        let Some(line) = required_line(&manifest, krate)? else {
+            continue;
+        };
+        for doc in &files {
+            let text = fs::read_string(doc)?;
+            let shown = doc.strip_prefix(root).unwrap_or(doc).display().to_string();
+            for (n, mention) in stale_versions(&text, krate, &line)? {
+                stale.insert(format!(
+                    "STALE VERSION {shown}:{n} {mention} (Cargo.toml: {line})"
+                ));
+            }
+        }
+    }
+    Ok(stale)
+}
+
 /// Whether `src` defines a public item `name`, or re-exports one.
 pub fn defines(src: &str, name: &str) -> Result<bool> {
     let name = re::escape(name);
@@ -118,6 +171,14 @@ struct Sources {
     /// The text of each file under the `src/` of a crate that the module
     /// re-exports whole.
     glob: Vec<String>,
+}
+
+/// Prints `title: count`, then one line for each entry.
+fn print_set(title: &str, set: &BTreeSet<String>) {
+    println!("{title}: {}", set.len());
+    for line in set {
+        println!("{line}");
+    }
 }
 
 /// Runs the scan in `root`. Prints the report; an error on drift.
@@ -183,6 +244,7 @@ pub fn run(root: &Path) -> Result<()> {
     }
 
     let dead_paths = dead_script_paths(root, &adrs)?;
+    let stale = stale_version_lines(root, &docs)?;
 
     let names: Vec<String> = adrs
         .iter()
@@ -194,14 +256,9 @@ pub fn run(root: &Path) -> Result<()> {
         shared.len(),
         shared.join(" ")
     );
-    println!("symbol drift: {}", drift.len());
-    for line in &drift {
-        println!("{line}");
-    }
-    println!("dead script paths: {}", dead_paths.len());
-    for line in &dead_paths {
-        println!("{line}");
-    }
+    print_set("symbol drift", &drift);
+    print_set("dead script paths", &dead_paths);
+    print_set("stale versions", &stale);
     let tree = |features: &[&str]| -> Result<usize> {
         let out = sh::cargo()
             .args(["tree", "-p", "smop", "-e", "normal", "--prefix", "none"])
@@ -218,10 +275,11 @@ pub fn run(root: &Path) -> Result<()> {
         tree(&["--no-default-features", "--features", "http"])?,
     );
     ensure!(
-        drift.is_empty() && shared.is_empty() && dead_paths.is_empty(),
-        "docs drift: {} symbols, {} dead script paths, {} duplicate ADR numbers",
+        drift.is_empty() && shared.is_empty() && dead_paths.is_empty() && stale.is_empty(),
+        "docs drift: {} symbols, {} dead script paths, {} stale versions, {} duplicate ADR numbers",
         drift.len(),
         dead_paths.len(),
+        stale.len(),
         shared.len()
     );
     Ok(())
@@ -230,6 +288,29 @@ pub fn run(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_line_reads_the_requirement() {
+        let m = "[dependencies]\nrusqlite = { version = \"0.44\", features = [\"bundled\"] }\nregex = \"1\"\n";
+        assert_eq!(
+            required_line(m, "rusqlite").unwrap().as_deref(),
+            Some("0.44")
+        );
+        assert_eq!(required_line(m, "regex").unwrap(), None);
+    }
+
+    #[test]
+    fn stale_versions_name_other_lines_only() {
+        let t = "uses `rusqlite` 0.42 and rusqlite 0.44.\nrusqlite 0.440 no\nrusqlite (0.42)";
+        let got = stale_versions(t, "rusqlite", "0.44").unwrap();
+        assert_eq!(
+            got,
+            vec![
+                (1, "`rusqlite` 0.42".to_string()),
+                (2, "rusqlite 0.440".to_string())
+            ]
+        );
+    }
 
     #[test]
     fn script_paths_find_sh_and_py_files() {
